@@ -60,6 +60,9 @@ DROP TABLE IF EXISTS pg_temp.kdf_dup_sales;
 `;
 
 export const LOCAL_UPGRADE_SQL = `
+-- Preserve each staff member's inactivation date for offline salary calculations.
+ALTER TABLE public.staff ADD COLUMN IF NOT EXISTS inactive_since text;
+
 -- Month-end stock lock: opening and closing records live in the same table and
 -- are told apart by "kind", so a month keeps both figures permanently.
 ALTER TABLE public.stock_opening_snapshots ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'opening';

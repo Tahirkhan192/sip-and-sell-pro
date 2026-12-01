@@ -1122,6 +1122,7 @@ export type Database = {
           deleted_at: string | null
           father_name: string | null
           id: string
+          inactive_since: string | null
           joining_date: string
           katha_balance: number
           monthly_salary: number
@@ -1139,6 +1140,7 @@ export type Database = {
           deleted_at?: string | null
           father_name?: string | null
           id?: string
+          inactive_since?: string | null
           joining_date?: string
           katha_balance?: number
           monthly_salary?: number
@@ -1155,6 +1157,7 @@ export type Database = {
           deleted_at?: string | null
           father_name?: string | null
           id?: string
+          inactive_since?: string | null
           joining_date?: string
           katha_balance?: number
           monthly_salary?: number

@@ -16,7 +16,7 @@ import { money } from "@/lib/format";
 import { businessToday } from "@/lib/business-date";
 import { useStaffSalaries } from "@/lib/staff-salary";
 import { toast } from "sonner";
-import { Plus, Trash2, Pencil, Check, X, Wallet, HandCoins, Banknote } from "lucide-react";
+import { Plus, Pencil, Check, X, Wallet, HandCoins, Banknote } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/staff")({
   component: StaffPage,
@@ -36,7 +36,7 @@ const n = (v: any) => Number(v ?? 0) || 0;
 
 type Staff = {
   id: string; name: string; father_name: string | null; phone: string | null; cnic: string | null;
-  joining_date: string; monthly_salary: number; status: string; notes: string | null;
+  joining_date: string; monthly_salary: number; status: string; inactive_since: string | null; notes: string | null;
   opening_katha: number; katha_balance: number;
 };
 
@@ -56,6 +56,7 @@ function StaffPage() {
   const qc = useQueryClient();
   const [date, setDate] = useState(businessToday());
   const [month, setMonth] = useState(() => businessToday().slice(0, 7));
+  const [staffView, setStaffView] = useState<"active" | "inactive">("active");
   const [form, setForm] = useState<typeof emptyForm | null>(null);
   const [pin, setPin] = useState<{ open: boolean; action: null | (() => void); title: string }>({ open: false, action: null, title: "Owner PIN required" });
   const [payDialog, setPayDialog] = useState<null | { staff: Staff; kind: "salary" | "advance" | "katha_receipt" }>(null);
@@ -64,6 +65,9 @@ function StaffPage() {
     queryKey: ["staff", "list"],
     queryFn: async () => ((await supabase.from("staff" as any).select("*").is("deleted_at", null).order("name")).data ?? []) as unknown as Staff[],
   });
+  const activeStaff = staff.filter((member) => member.status === "active");
+  const inactiveStaff = staff.filter((member) => member.status === "inactive");
+  const visibleStaff = staffView === "active" ? activeStaff : inactiveStaff;
 
   const { data: attendance = [] } = useQuery({
     queryKey: ["staff", "attendance", date],
@@ -150,12 +154,50 @@ function StaffPage() {
     onError: (e: any) => toast.error(e.message),
   });
 
-  const removeStaff = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("staff" as any).update({ deleted_at: new Date().toISOString() }).eq("id", id);
+  const setStaffStatus = useMutation({
+    mutationFn: async ({ member, next }: { member: Staff; next: "active" | "inactive" }) => {
+      const today = businessToday();
+      if (next === "inactive") {
+        const { error } = await supabase.from("staff" as any)
+          .update({ status: "inactive", inactive_since: today }).eq("id", member.id);
+        if (error) throw error;
+        return;
+      }
+
+      const inactiveSince = member.inactive_since ?? today;
+      const from = inactiveSince < member.joining_date ? member.joining_date : inactiveSince;
+      if (from < today) {
+        const existingDates = new Set<string>();
+        for (let offset = 0; ; offset += 1000) {
+          const { data, error } = await supabase.from("staff_attendance" as any)
+            .select("date").eq("staff_id", member.id).gte("date", from).lt("date", today)
+            .order("date", { ascending: true }).range(offset, offset + 999);
+          if (error) throw error;
+          const rows = (data ?? []) as Array<{ date: string }>;
+          rows.forEach((row) => existingDates.add(String(row.date).slice(0, 10)));
+          if (rows.length < 1000) break;
+        }
+
+        const missingDays = datesBefore(from, today).filter((day) => !existingDates.has(day));
+        const absences = missingDays.map((day) => ({ staff_id: member.id, date: day, status: "absent" }));
+        for (let offset = 0; offset < absences.length; offset += 500) {
+          const { error } = await supabase.from("staff_attendance" as any)
+            .upsert(absences.slice(offset, offset + 500), { onConflict: "staff_id,date" });
+          if (error) throw error;
+        }
+      }
+
+      const { error } = await supabase.from("staff" as any)
+        .update({ status: "active", inactive_since: null }).eq("id", member.id);
       if (error) throw error;
     },
-    onSuccess: () => { toast.success("Staff deleted"); qc.invalidateQueries({ queryKey: ["staff"] }); },
+    onSuccess: (_, variables) => {
+      toast.success(variables.next === "inactive" ? "Staff moved to Inactive" : "Staff made active");
+      qc.invalidateQueries({ queryKey: ["staff"] });
+      qc.invalidateQueries({ queryKey: ["reports"] });
+      qc.invalidateQueries({ queryKey: ["report"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
     onError: (e: any) => toast.error(e.message),
   });
 
@@ -225,8 +267,14 @@ function StaffPage() {
           <Input type="month" className="w-[180px]" value={month} onChange={(e) => setMonth(e.target.value)} />
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="outline" onClick={() => mark.mutate(staff.map((s) => ({ staff_id: s.id, status: "present" as const })))}>Present All</Button>
-          <Button size="sm" variant="outline" onClick={() => mark.mutate(staff.map((s) => ({ staff_id: s.id, status: "absent" as const })))}>Absent All</Button>
+          <div className="flex gap-1" role="group" aria-label="Staff status view">
+            <Button size="sm" variant={staffView === "active" ? "default" : "outline"} onClick={() => setStaffView("active")}>Active ({activeStaff.length})</Button>
+            <Button size="sm" variant={staffView === "inactive" ? "default" : "outline"} onClick={() => setStaffView("inactive")}>Inactive ({inactiveStaff.length})</Button>
+          </div>
+          {staffView === "active" && <>
+            <Button size="sm" variant="outline" onClick={() => mark.mutate(activeStaff.map((s) => ({ staff_id: s.id, status: "present" as const })))}>Present All</Button>
+            <Button size="sm" variant="outline" onClick={() => mark.mutate(activeStaff.map((s) => ({ staff_id: s.id, status: "absent" as const })))}>Absent All</Button>
+          </>}
         </div>
       </div>
 
@@ -252,8 +300,8 @@ function StaffPage() {
             </tr>
           </thead>
           <tbody>
-            {staff.length === 0 && <tr><td colSpan={13} className="p-4 text-center text-muted-foreground">No staff yet</td></tr>}
-            {staff.map((s) => {
+            {visibleStaff.length === 0 && <tr><td colSpan={14} className="p-4 text-center text-muted-foreground">No {staffView} staff</td></tr>}
+            {visibleStaff.map((s) => {
               const r = salaryMap[s.id];
               const c = calcMap?.[s.id];
               const a = attMap[s.id] ?? "present"; // present by default each business day
@@ -268,11 +316,13 @@ function StaffPage() {
                     </Link>
                   </td>
                   <td className="p-2">
-                    <div className="flex justify-center gap-1 no-print">
-                      <Button size="sm" variant={a === "present" ? "default" : "outline"} onClick={() => mark.mutate([{ staff_id: s.id, status: "present" }])}><Check className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant={a === "absent" ? "destructive" : "outline"} onClick={() => mark.mutate([{ staff_id: s.id, status: "absent" }])}><X className="h-3.5 w-3.5" /></Button>
-                    </div>
-                    <div className="hidden print:block text-center capitalize">{a}</div>
+                    {staffView === "active" ? <>
+                      <div className="flex justify-center gap-1 no-print">
+                        <Button size="sm" variant={a === "present" ? "default" : "outline"} onClick={() => mark.mutate([{ staff_id: s.id, status: "present" }])}><Check className="h-3.5 w-3.5" /></Button>
+                        <Button size="sm" variant={a === "absent" ? "destructive" : "outline"} onClick={() => mark.mutate([{ staff_id: s.id, status: "absent" }])}><X className="h-3.5 w-3.5" /></Button>
+                      </div>
+                      <div className="hidden print:block text-center capitalize">{a}</div>
+                    </> : <div className="text-center text-muted-foreground">Inactive</div>}
                   </td>
                   <td className="p-2 text-right">{c?.presentDays ?? r?.present_days ?? 0}</td>
                   <td className="p-2 text-right">{c?.absentDays ?? r?.absent_days ?? 0}</td>
@@ -288,14 +338,24 @@ function StaffPage() {
                   </td>
                   <td className="p-2 no-print">
                     <div className="flex justify-end gap-1">
-                      <Button size="sm" variant="outline" title="Pay Salary" onClick={() => setPayDialog({ staff: s, kind: "salary" })}><Banknote className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant="outline" title="Advance" onClick={() => setPayDialog({ staff: s, kind: "advance" })}><Wallet className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant="outline" title="Receive Katha Payment" onClick={() => setPayDialog({ staff: s, kind: "katha_receipt" })}><HandCoins className="h-3.5 w-3.5" /></Button>
+                      {staffView === "active" && <>
+                        <Button size="sm" variant="outline" title="Pay Salary" onClick={() => setPayDialog({ staff: s, kind: "salary" })}><Banknote className="h-3.5 w-3.5" /></Button>
+                        <Button size="sm" variant="outline" title="Advance" onClick={() => setPayDialog({ staff: s, kind: "advance" })}><Wallet className="h-3.5 w-3.5" /></Button>
+                        <Button size="sm" variant="outline" title="Receive Katha Payment" onClick={() => setPayDialog({ staff: s, kind: "katha_receipt" })}><HandCoins className="h-3.5 w-3.5" /></Button>
+                      </>}
                       <Button size="sm" variant="outline" title="Edit" onClick={() => askPin("Owner PIN required to edit staff", () => setForm({
                         id: s.id, name: s.name, father_name: s.father_name ?? "", phone: s.phone ?? "", cnic: s.cnic ?? "",
                         joining_date: s.joining_date, monthly_salary: n(s.monthly_salary), status: s.status, notes: s.notes ?? "", opening_katha: n(s.opening_katha),
                       }))}><Pencil className="h-3.5 w-3.5" /></Button>
-                      <Button size="sm" variant="outline" title="Delete" onClick={() => askPin("Owner PIN required to delete staff", () => removeStaff.mutate(s.id))}><Trash2 className="h-3.5 w-3.5" /></Button>
+                      {staffView === "active" ? (
+                        <Button size="sm" variant="outline" title="Make inactive" onClick={() => askPin("Owner PIN required to change staff status", () => setStaffStatus.mutate({ member: s, next: "inactive" }))}>
+                          <X className="mr-1 h-3.5 w-3.5" /> Make inactive
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="outline" title="Make active" onClick={() => askPin("Owner PIN required to change staff status", () => setStaffStatus.mutate({ member: s, next: "active" }))}>
+                          <Check className="mr-1 h-3.5 w-3.5" /> Make active
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -387,15 +447,6 @@ function StaffPage() {
               <Field label="CNIC (optional)"><Input value={form.cnic} onChange={(e) => setForm({ ...form, cnic: e.target.value })} /></Field>
               <Field label="Joining Date"><Input type="date" value={form.joining_date} onChange={(e) => setForm({ ...form, joining_date: e.target.value })} /></Field>
               <Field label="Monthly Salary"><Input type="number" min={0} value={form.monthly_salary} onChange={(e) => setForm({ ...form, monthly_salary: Number(e.target.value) || 0 })} /></Field>
-              <Field label="Status">
-                <Select value={form.status} onValueChange={(v) => setForm({ ...form, status: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="inactive">Inactive</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
               <Field label="Opening Katha"><Input type="number" min={0} value={form.opening_katha} onChange={(e) => setForm({ ...form, opening_katha: Number(e.target.value) || 0 })} /></Field>
               <div className="sm:col-span-2">
                 <Field label="Notes"><Input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
@@ -437,6 +488,17 @@ function nextMonth(m: string) {
   const [y, mo] = m.split("-").map(Number);
   const d = new Date(Date.UTC(y, mo, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}-01`;
+}
+
+function datesBefore(from: string, toExclusive: string) {
+  const date = new Date(`${from}T00:00:00.000Z`);
+  const end = new Date(`${toExclusive}T00:00:00.000Z`);
+  const dates: string[] = [];
+  while (Number.isFinite(date.getTime()) && date < end) {
+    dates.push(date.toISOString().slice(0, 10));
+    date.setUTCDate(date.getUTCDate() + 1);
+  }
+  return dates;
 }
 
 function Stat({ label, value }: { label: string; value: string }) {

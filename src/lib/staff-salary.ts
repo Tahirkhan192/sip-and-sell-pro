@@ -58,6 +58,27 @@ function daysBetween(from: string, to: string) {
   return Math.max(0, Math.floor((b - a) / 86400000) + 1);
 }
 
+/** Count saved absences plus inactive days not already represented by attendance rows. */
+export function countEffectiveAbsentDays(
+  recordedAbsentDates: Iterable<string>,
+  inactiveSince: string | null | undefined,
+  from: string,
+  to: string,
+) {
+  const absentDates = new Set(Array.from(recordedAbsentDates, (date) => String(date).slice(0, 10)));
+  if (!inactiveSince || to < from) return absentDates.size;
+
+  const inactiveFrom = inactiveSince > from ? inactiveSince : from;
+  const inactiveDays = daysBetween(inactiveFrom, to);
+  if (inactiveDays === 0) return absentDates.size;
+
+  let recordedDuringInactivity = 0;
+  for (const date of absentDates) {
+    if (date >= inactiveFrom && date <= to) recordedDuringInactivity += 1;
+  }
+  return absentDates.size + Math.max(0, inactiveDays - recordedDuringInactivity);
+}
+
 export type StaffSalaryInput = {
   staff: any[];
   attendance: any[];
@@ -71,11 +92,11 @@ export function computeStaffSalaries(month: string, input: StaffSalaryInput): Re
   const today = businessToday();
   const out: Record<string, StaffSalary> = {};
 
-  const absentByStaffMonth: Record<string, number> = {};
+  const absentByStaffMonth: Record<string, Set<string>> = {};
   for (const a of input.attendance ?? []) {
     if (a.status !== "absent") continue;
     const key = `${a.staff_id}|${monthKey(String(a.date))}`;
-    absentByStaffMonth[key] = (absentByStaffMonth[key] ?? 0) + 1;
+    (absentByStaffMonth[key] ??= new Set<string>()).add(String(a.date).slice(0, 10));
   }
 
   const paidByStaffMonth: Record<string, number> = {};
@@ -112,11 +133,12 @@ export function computeStaffSalaries(month: string, input: StaffSalaryInput): Re
 
     while (m <= month) {
       const key = `${s.id}|${m}`;
-      const absent = absentByStaffMonth[key] ?? 0;
       const start = firstDay(m) > String(s.joining_date) ? firstDay(m) : String(s.joining_date);
       const monthEnd = lastDay(m);
       const end = monthEnd < today ? monthEnd : today;
       const elapsed = end < start ? 0 : daysBetween(start, end);
+      const inactiveSince = s.status === "inactive" ? String(s.inactive_since ?? today) : null;
+      const absent = countEffectiveAbsentDays(absentByStaffMonth[key] ?? [], inactiveSince, start, end);
       const present = Math.max(0, elapsed - absent);
       const earned = r2(daily * present);
       const paid = r2(paidByStaffMonth[key] ?? 0);
@@ -156,7 +178,7 @@ export function computeStaffSalaries(month: string, input: StaffSalaryInput): Re
 
 async function loadInput(): Promise<StaffSalaryInput> {
   const [staff, attendance, payments, sales, carry] = await Promise.all([
-    supabase.from("staff" as any).select("id, name, joining_date, monthly_salary").is("deleted_at", null),
+    supabase.from("staff" as any).select("id, name, joining_date, monthly_salary, status, inactive_since").is("deleted_at", null),
     supabase.from("staff_attendance" as any).select("staff_id, date, status").eq("status", "absent"),
     supabase.from("staff_payments" as any).select("staff_id, date, kind, amount"),
     supabase

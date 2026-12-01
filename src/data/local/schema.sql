@@ -797,6 +797,7 @@ CREATE TABLE IF NOT EXISTS staff (
   joining_date   TEXT NOT NULL,
   monthly_salary REAL NOT NULL DEFAULT 0,
   status         TEXT NOT NULL DEFAULT 'active',
+  inactive_since TEXT,
   notes          TEXT,
   opening_katha  REAL NOT NULL DEFAULT 0,
   katha_balance  REAL NOT NULL DEFAULT 0,

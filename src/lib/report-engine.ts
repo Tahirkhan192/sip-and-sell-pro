@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { businessDateOf, businessToday, type RangeResult } from "@/lib/business-date";
 import { num } from "@/lib/format";
 import { fetchInventoryEngine } from "@/lib/inventory-engine";
+import { countEffectiveAbsentDays } from "@/lib/staff-salary";
 
 
 export type ReportRangeInput = Partial<RangeResult> & { label?: string };
@@ -211,7 +212,7 @@ export async function fetchReportEngine(range: ReportRangeInput, seedCategories:
     : Promise.resolve({ data: [], error: null });
 
 
-  const staffPromise = (supabase as any).from("staff").select("id, monthly_salary, joining_date").is("deleted_at", null);
+  const staffPromise = (supabase as any).from("staff").select("id, monthly_salary, joining_date, status, inactive_since").is("deleted_at", null);
   /** Absences only — every other day up to today counts as present (same rule as Staff Management). */
   const todayIso = businessToday();
   const buildAttendance = () => {
@@ -274,7 +275,9 @@ export async function fetchReportEngine(range: ReportRangeInput, seedCategories:
       0,
       Math.floor((Date.parse(`${periodEnd}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / 86400000) + 1,
     );
-    const present = Math.max(0, elapsed - (absentDays[s.id]?.size ?? 0));
+    const inactiveSince = s.status === "inactive" ? String(s.inactive_since ?? todayIso) : null;
+    const absent = countEffectiveAbsentDays(absentDays[s.id] ?? [], inactiveSince, start, periodEnd);
+    const present = Math.max(0, elapsed - absent);
     staffSalaryCost += Math.round(perDay * present * 100) / 100;
   }
   staffSalaryCost = Math.round(staffSalaryCost * 100) / 100;
