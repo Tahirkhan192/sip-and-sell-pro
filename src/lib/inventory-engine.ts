@@ -72,13 +72,30 @@ const add = (m: Record<string, number>, k: string | null | undefined, v: number)
 
 /** PostgREST caps a request at 1000 rows — page through everything. */
 async function fetchAllPaged<T = any>(build: () => any, pageSize = 1000): Promise<T[]> {
-  const out: T[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await build().range(from, from + pageSize - 1);
-    if (error) throw error;
-    const rows = (data ?? []) as T[];
-    out.push(...rows);
-    if (rows.length < pageSize) break;
+  const first = await build().range(0, pageSize - 1);
+  if (first.error) throw first.error;
+  const out = [...((first.data ?? []) as T[])];
+  if (out.length < pageSize) return out;
+
+  // Load later pages in small batches instead of waiting for each page in turn.
+  // Ranges are appended in order, preserving the existing ordered result set.
+  const pageBatchSize = 4;
+  for (let offset = pageSize; ; offset += pageSize * pageBatchSize) {
+    const pages = await Promise.all(Array.from({ length: pageBatchSize }, async (_, index) => {
+      const from = offset + index * pageSize;
+      const { data, error } = await build().range(from, from + pageSize - 1);
+      if (error) throw error;
+      return (data ?? []) as T[];
+    }));
+    let reachedEnd = false;
+    for (const rows of pages) {
+      out.push(...rows);
+      if (rows.length < pageSize) {
+        reachedEnd = true;
+        break;
+      }
+    }
+    if (reachedEnd) break;
   }
   return out;
 }
@@ -168,7 +185,7 @@ function computeRange(ctx: Ctx, range: Period, scope?: Scope, depth = 0): {
     const products = new Set<string>();
     const items = new Set<string>();
     for (const k of keys) (k.startsWith("product:") ? products : items).add(k.slice(k.indexOf(":") + 1));
-    return { products: products.size ? products : undefined, items: items.size ? items : undefined };
+    return { products, items };
   };
   const inScope = (sc: Scope, key: string) =>
     key.startsWith("product:") ? !sc.products || sc.products.has(key.slice(8)) : !sc.items || sc.items.has(key.slice(10));
@@ -255,18 +272,24 @@ function computeRange(ctx: Ctx, range: Period, scope?: Scope, depth = 0): {
     }
   }
 
-  // ---- No saved opening for this month → carry forward from the most recent
-  // saved opening before it (plus entries since), else from the very start.
-  const carriedFor = (key: string, atDepth: number): number | undefined => {
-    if (range.from <= BASE_DATE) return undefined;
-    if (openings[key] !== undefined) return undefined;
-    if (!ctx.autoKeys.has(key)) return undefined;
-    if (atDepth >= 6) return undefined;
-    const a = anchorFor(key, range.from, true) ?? BASE_DATE;
-    const sub = computeRange(ctx, rangeOf(a, dayBefore(range.from)), scopeOf(new Set([key])), atDepth + 1);
-    const row = key.startsWith("product:") ? sub.products.get(key.slice(8)) : sub.items.get(key.slice(10));
-    return row ? row.remaining : undefined;
-  };
+  // Carry forward all items sharing a saved-opening date in one calculation,
+  // rather than rescanning the same transaction history once per item.
+  const carried: Record<string, number> = {};
+  if (range.from > BASE_DATE && depth < 6) {
+    const carryGroups: Record<string, Set<string>> = {};
+    for (const key of ctx.autoKeys) {
+      if (openings[key] !== undefined || (scope && !inScope(scope, key))) continue;
+      const anchor = anchorFor(key, range.from, true) ?? BASE_DATE;
+      (carryGroups[anchor] ??= new Set()).add(key);
+    }
+    for (const [anchor, keys] of Object.entries(carryGroups)) {
+      const sub = computeRange(ctx, rangeOf(anchor, dayBefore(range.from)), scopeOf(keys), depth + 1);
+      for (const key of keys) {
+        const row = key.startsWith("product:") ? sub.products.get(key.slice(8)) : sub.items.get(key.slice(10));
+        if (row) carried[key] = row.remaining;
+      }
+    }
+  }
 
   const products = new Map<string, ProductInventoryRow>();
   for (const r of ctx.prods) {
@@ -283,7 +306,7 @@ function computeRange(ctx: Ctx, range: Period, scope?: Scope, depth = 0): {
       salePrice,
     };
     const key = `product:${r.id}`;
-    const opening = num(openings[key] ?? carriedFor(key, depth) ?? r.opening_stock);
+    const opening = num(openings[key] ?? carried[key] ?? r.opening_stock);
     const purchases = purchaseProd[r.id] ?? 0;
     const production = productionProd[r.id] ?? 0;
     const recipeUsage = round(recipeProd[r.id] ?? 0);
@@ -315,7 +338,7 @@ function computeRange(ctx: Ctx, range: Period, scope?: Scope, depth = 0): {
     if (scope?.items && !scope.items.has(r.id as string)) continue;
     const auto = r.auto_calc === true;
     const key = `stock_item:${r.id}`;
-    const opening = num(openings[key] ?? carriedFor(key, depth) ?? r.opening_stock);
+    const opening = num(openings[key] ?? carried[key] ?? r.opening_stock);
     const purchases = purchaseItem[r.id] ?? 0;
     const recipeUsage = round(recipeItem[r.id] ?? 0);
     const transferOut = transferOutItem[r.id] ?? 0;

@@ -61,18 +61,14 @@ function monthStart(year: number, month: number) {
 export async function buildLockRows(year: number, month: number): Promise<LockRow[]> {
   const r = buildRange("custom", "2000-01-01", dayBefore(monthStart(year, month)));
   const period: Period = { from: r.from, to: r.to, startUTC: r.startUTC, endExclusiveUTC: r.endExclusiveUTC };
-  const [snapshot, prodPrices, itemPrices] = await Promise.all([
-    fetchInventoryEngine(period),
-    (supabase as any).from("products").select("id,cost_price,avg_price_override").is("deleted_at", null),
-    (supabase as any).from("stock_items").select("id,purchase_price,avg_price_override").is("deleted_at", null),
-  ]);
+  const snapshot = await fetchInventoryEngine(period);
 
   const prodPrice: Record<string, number> = {};
-  for (const p of (prodPrices.data ?? []) as any[]) {
+  for (const p of snapshot.rawProducts) {
     prodPrice[p.id] = p.avg_price_override != null ? num(p.avg_price_override) : num(p.cost_price);
   }
   const itemPrice: Record<string, number> = {};
-  for (const s of (itemPrices.data ?? []) as any[]) {
+  for (const s of snapshot.rawStockItems) {
     itemPrice[s.id] = s.avg_price_override != null ? num(s.avg_price_override) : num(s.purchase_price);
   }
 

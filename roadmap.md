@@ -1,5 +1,7 @@
 # Current work
 
+- [ ] Speed up stock opening/closing calculations without changing saved quantities or formulas.
+
 - [ ] Make desktop local data persist under `D:\app data` with a stable app origin.
 - [x] Refresh Digi Katha and staff balances after POS invoice changes.
 - [x] Keep staff salary deductions sourced from valid staff Katha invoices.

@@ -10,3 +10,4 @@
 <!-- LOVABLE:END -->
 
 - Staff inactivation uses a synchronized effective date so payroll and P&L can exclude inactive days without rewriting earlier records.
+- Keep stock movement formulas centralized in the inventory engine; optimize history reads and carry-forward work there so stock screens and reports stay consistent.

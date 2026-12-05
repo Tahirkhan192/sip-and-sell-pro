@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import type { InventorySnapshot } from "@/lib/inventory-engine";
 import { toast } from "sonner";
 
 export type MonthEditTarget = {
@@ -67,11 +68,30 @@ export function MonthStockEditDialog({ target, from, to, onClose }: {
         });
         if (error) throw error;
       }
+
+      // Apply the saved result to the visible month immediately. The exact
+      // same correction remains in the adjustment history for later reads.
+      qc.setQueryData<InventorySnapshot>(["inventory-engine", from, to], (cached) => {
+        if (!cached) return cached;
+        if (target.scope === "product") {
+          return {
+            ...cached,
+            products: cached.products.map((row) => row.id === target.id
+              ? { ...row, opening: o, manualAdjustment: row.manualAdjustment + diff, remaining: c, value: c * row.salePrice }
+              : row),
+          };
+        }
+        return {
+          ...cached,
+          stockItems: cached.stockItems.map((row) => row.id === target.id
+            ? { ...row, opening: o, manualAdjustment: row.manualAdjustment + diff, remaining: c, value: c * row.avgPrice }
+            : row),
+        };
+      });
       toast.success(`${target.name} updated`);
       for (const k of ["stock", "inventory-engine", "stock-opening-history", "report", "products", "stock-monthly"]) {
-        qc.invalidateQueries({ queryKey: [k] });
+        qc.invalidateQueries({ queryKey: [k], refetchType: "none" });
       }
-      qc.invalidateQueries();
       onClose();
     } catch (e: any) {
       toast.error(e?.message ?? "Failed");
